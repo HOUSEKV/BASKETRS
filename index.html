@@ -1,0 +1,124 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover"><title>Hoops Online</title>
+<style>*{box-sizing:border-box;touch-action:none;user-select:none}body{margin:0;background:#111;color:#fff;font:600 16px system-ui;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%}#ui{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000c;flex-direction:column;gap:10px}
+input,button{font:inherit;padding:12px;border-radius:10px;border:0}button{background:#ff7a1a;color:#fff}.t{background:#444}
+#hud{position:fixed;top:6px;left:0;right:0;text-align:center;font-size:22px;pointer-events:none;text-shadow:0 2px 4px #000}
+#joy{position:fixed;left:0;bottom:0;width:45%;height:60%}#pad{position:fixed;right:10px;bottom:10px;display:grid;grid-template-columns:repeat(3,64px);gap:8px}
+#pad button{height:64px;border-radius:50%;font-size:11px;padding:0}#pad .big{grid-column:span 1;background:#e63946}</style>
+<div id=hud></div><canvas id=c></canvas><div id=joy></div>
+<div id=pad><button id=bl>BLOCK</button><button id=st>STEAL</button><button id=ps>PASS</button><button id=sp class=t>SPRINT</button><button id=dk>DUNK</button><button id=sh class=big>SHOOT</button></div>
+<div id=ui><h1>🏀 HOOPS ONLINE</h1><input id=nm placeholder="Your name" maxlength=12><input id=cl type=color value="#e63946">
+<select id=q style="padding:10px;border-radius:10px"><option value=2>Low graphics</option><option value=1.3 selected>Medium graphics</option><option value=1>High graphics</option></select><button id=cr>CREATE ROOM</button><input id=cd placeholder="Room code" maxlength=4><button id=jn>JOIN ROOM</button>
+<div id=lb></div><div id=tm style=display:none><button class=t onclick="tm(0)">Team A</button> <button class=t onclick="tm(1)">Team B</button></div><button id=go style=display:none>START MATCH</button></div>
+<script src="https://cdn.babylonjs.com/babylon.js"></script><script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=i=>document.getElementById(i),me=localStorage.hid||(localStorage.hid=Math.random().toString(36).slice(2));
+let ws,room=null,pl={},ball,joy={x:0,z:0},sp=0,AC;
+const beep=(f,d=.08)=>{try{AC=AC||new AudioContext();const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=f;g.gain.value=.1;o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch{}};
+
+function onMsg(m){  if(m.t=='err')alert(m.m);
+  if(m.t=='joined')room=m.code;
+  if(m.t=='lobby'){$('lb').innerHTML='Room <b>'+m.code+'</b><br>'+m.players.map(p=>(p.team?'🟦 ':'🟥 ')+p.name+(p.id==m.host?' ⭐':'')).join('<br>');
+   $('tm').style.display='block';$('go').style.display=m.host==me?'block':'none';$('ui').style.display=m.state=='play'?'none':'flex';
+   m.players.forEach(p=>{if(!pl[p.id])mk(p);pl[p.id].team=p.team;pl[p.id].body.material.diffuseColor=BABYLON.Color3.FromHexString(p.color)})}
+  if(m.t=='s'){$('hud').textContent='A '+m.sc[0]+' : '+m.sc[1]+'   ⏱ '+Math.floor(m.time/60)+':'+String(m.time%60).padStart(2,'0');
+   ball.t=m.b;m.p.forEach(a=>{const p=pl[a[0]];if(p){p.t=a}})}
+  if(m.t=='ev')beep({shoot:300,score:880,dunk:220,steal:500,block:150,bounce:120}[m.e],.1)}
+const HX=13,G=-9.8,DT=1/30,rooms={},code=()=>Math.random().toString(36).slice(2,6).toUpperCase();
+let R=null,isHost=false,peer=null,myConn=null,code0='';
+const nm=()=>$('nm').value||'Player',col=()=>$('cl').value;
+const sendTo=(p,m)=>p.conn?(p.conn.open&&p.conn.send(m)):onMsg(m);
+const all=(r,m)=>Object.values(r.players).forEach(p=>sendTo(p,m));
+const newRoom=()=>({code:code(),players:{},host:null,state:'lobby',score:[0,0],t:240,
+ ball:{x:0,y:1,z:0,vx:0,vy:0,vz:0,h:null,cd:0,shooter:null,live:false,pts:2}});
+function lobby(r){all(r,{t:'lobby',code:r.code,host:r.host,state:r.state,
+ players:Object.values(r.players).map(p=>({id:p.id,name:p.name,team:p.team,color:p.color}))})}
+function reset(r,team){const ps=Object.values(r.players);
+ ps.forEach((p,i)=>{p.x=(p.team?6:-6)+(i%3);p.z=-3+(i%3)*3;p.vx=p.vz=0;p.jump=0});
+ const b=r.ball;b.vx=b.vy=b.vz=0;b.live=false;const c=ps.find(p=>p.team===team)||ps[0];
+ b.h=c?c.id:null;if(c){c.x=0;c.z=0}}
+function act(r,p,a){const b=r.ball;if(r.state!=='play'||p.acd>0)return;const ps=Object.values(r.players);
+ const hx=p.team?-HX:HX,d=Math.hypot(p.x-hx,p.z);
+ if(a==='shoot'&&b.h===p.id){p.acd=.5;p.jump=.5;const def=ps.some(o=>o.team!==p.team&&o.jump>0&&Math.hypot(o.x-p.x,o.z-p.z)<1.6);
+  let pr=d<2.5?.8:d<7.2?.55:.35;if(def)pr-=.25;const make=Math.random()<pr;
+  const T=.85+d*.03,o=make?0:(Math.random()<.5?-1:1)*(.35+Math.random()*.4);
+  b.vx=(hx+o-p.x)/T;b.vz=(o-p.z)/T;b.vy=(3.05-2.3-.5*G*T*T)/T;b.x=p.x;b.z=p.z;b.y=2.3;
+  b.h=null;b.cd=.4;b.shooter=p.id;b.live=true;b.pts=d>=7.2?3:2;all(r,{t:'ev',e:'shoot'})}
+ else if(a==='dunk'&&b.h===p.id&&d<3.2){p.acd=1;p.jump=.8;r.score[p.team]+=2;all(r,{t:'ev',e:'dunk'});reset(r,1-p.team)}
+ else if(a==='pass'&&b.h===p.id){const m=ps.filter(o=>o.team===p.team&&o.id!==p.id).sort((u,v)=>Math.hypot(u.x-p.x,u.z-p.z)-Math.hypot(v.x-p.x,v.z-p.z))[0];
+  if(!m)return;p.acd=.4;const L=Math.hypot(m.x-p.x,m.z-p.z)||1;b.vx=(m.x-p.x)/L*13;b.vz=(m.z-p.z)/L*13;b.vy=2;b.y=1.3;b.x=p.x;b.z=p.z;b.h=null;b.cd=.25;b.live=false}
+ else if(a==='steal'){p.acd=.7;const h=r.players[b.h];if(h&&h.team!==p.team&&Math.hypot(h.x-p.x,h.z-p.z)<1.7&&Math.random()<.45){b.h=p.id;all(r,{t:'ev',e:'steal'})}}
+ else if(a==='block'){p.acd=.8;p.jump=.6}}
+function tick(r){if(r.state!=='play')return;const b=r.ball,ps=Object.values(r.players);r.t-=DT;
+ if(r.t<=0){r.state='over';lobby(r)}
+ for(const p of ps){p.acd=Math.max(0,p.acd-DT);p.jump=Math.max(0,p.jump-DT);const s=p.sp?7:4.6,m=Math.hypot(p.ix,p.iz)||1,k=Math.min(1,m);
+  p.vx+=(p.ix/m*s*k-p.vx)*.25;p.vz+=(p.iz/m*s*k-p.vz)*.25;p.x=Math.max(-14.5,Math.min(14.5,p.x+p.vx*DT));p.z=Math.max(-7.5,Math.min(7.5,p.z+p.vz*DT));
+  if(Math.hypot(p.vx,p.vz)>.5)p.f=Math.atan2(p.vz,p.vx)}
+ b.cd=Math.max(0,b.cd-DT);const h=r.players[b.h];
+ if(h){b.x=h.x+Math.cos(h.f)*.5;b.z=h.z+Math.sin(h.f)*.5;b.y=.8+Math.abs(Math.sin(Date.now()/130))*.5}
+ else{const py=b.y;b.vy+=G*DT;b.x+=b.vx*DT;b.y+=b.vy*DT;b.z+=b.vz*DT;
+  if(b.y<.12){b.y=.12;b.vy*=-.7;b.vx*=.9;b.vz*=.9;b.live=false;if(Math.abs(b.vy)>1)all(r,{t:'ev',e:'bounce'})}
+  b.x=Math.max(-15,Math.min(15,b.x));b.z=Math.max(-8,Math.min(8,b.z));
+  const sh=r.players[b.shooter];
+  if(b.live&&sh){const hx=sh.team?-HX:HX;
+   if(b.vy<0&&py>=3.05&&b.y<3.05&&Math.hypot(b.x-hx,b.z)<.3){r.score[sh.team]+=b.pts;all(r,{t:'ev',e:'score'});reset(r,1-sh.team);return}
+   for(const o of ps)if(o.team!==sh.team&&o.jump>.2&&Math.hypot(o.x-b.x,o.z-b.z)<1.3&&b.y<3.8){b.vx*=-.5;b.vz*=-.5;b.vy=2;b.live=false;all(r,{t:'ev',e:'block'})}}
+  if(b.cd<=0){const n=ps.filter(o=>Math.hypot(o.x-b.x,o.z-b.z)<.9&&b.y<2.4).sort((u,v)=>Math.hypot(u.x-b.x,u.z-b.z)-Math.hypot(v.x-b.x,v.z-b.z))[0];
+   if(n){b.h=n.id;b.live=false}}}
+ all(r,{t:'s',time:Math.ceil(r.t),sc:r.score,b:[b.x,b.y,b.z,b.h],p:ps.map(p=>[p.id,p.x,p.z,p.f,p.jump>0?1:0])})}
+
+function addP(m,conn){let p=R.players[m.id];
+ if(p)p.conn=conn;else{if(Object.keys(R.players).length>=6||R.state==='play')return conn&&conn.send({t:'err',m:'Room full or match already started'});
+  const n=Object.values(R.players),a=n.filter(x=>!x.team).length;
+  p={id:m.id,name:(m.name||'Player').slice(0,12),team:a>n.length-a?1:0,color:m.color||'#e63946',conn,x:0,z:0,vx:0,vz:0,f:0,ix:0,iz:0,sp:0,jump:0,acd:0};
+  R.players[p.id]=p;if(!R.host)R.host=p.id}
+ sendTo(p,{t:'joined',code:R.code,id:p.id});lobby(R)}
+function hmsg(p,m){if(m.t==='team'){p.team=m.team?1:0;lobby(R)}
+ else if(m.t==='start'&&R.host===p.id&&R.state!=='play'){R.state='play';R.t=240;R.score=[0,0];reset(R,0);lobby(R)}
+ else if(m.t==='in'){p.ix=+m.x||0;p.iz=+m.z||0;p.sp=m.sp?1:0}
+ else if(m.t==='act')act(R,p,m.a)}
+setInterval(()=>R&&isHost&&tick(R),1000*DT);
+function createGame(){const c=code();peer=new Peer('hoopsgame-'+c);
+ peer.on('error',e=>{if(e.type=='unavailable-id')createGame();else alert('Network error: '+e.type)});
+ peer.on('open',()=>{R=newRoom();R.code=c;isHost=true;addP({id:me,name:nm(),color:col()},null)});
+ peer.on('connection',cn=>{cn.on('data',m=>{if(m.t=='join'){cn.pid=m.id;addP(m,cn)}else{const p=R.players[cn.pid];p&&hmsg(p,m)}});
+  cn.on('close',()=>{const p=R.players[cn.pid];if(p&&p.conn===cn)p.conn=null})})}
+function link(){myConn=peer.connect('hoopsgame-'+code0);myConn.on('open',()=>myConn.send({t:'join',id:me,name:nm(),color:col()}));
+ myConn.on('data',onMsg);myConn.on('close',()=>setTimeout(link,1500))}
+function joinGame(){code0=$('cd').value.toUpperCase().trim();peer=new Peer();
+ peer.on('error',e=>alert(e.type=='peer-unavailable'?'Room not found':'Network error: '+e.type));peer.on('open',link)}
+const send=m=>isHost?(R&&R.players[me]&&hmsg(R.players[me],m)):(myConn&&myConn.open&&myConn.send(m)),tm=t=>send({t:'team',team:t});
+$('cr').onclick=createGame;$('jn').onclick=joinGame;
+$('q').onchange=e=>eng.setHardwareScalingLevel(+e.target.value);
+$('go').onclick=()=>send({t:'start'});
+[['sh','shoot'],['dk','dunk'],['ps','pass'],['bl','block'],['st','steal']].forEach(([i,a])=>$(i).ontouchstart=$(i).onclick=e=>{e.preventDefault();send({t:'act',a})});
+$('sp').ontouchstart=()=>sp=1;$('sp').ontouchend=()=>sp=0;
+let o=null;const J=$('joy');J.ontouchstart=e=>{const t=e.touches[0];o=[t.clientX,t.clientY]};
+J.ontouchmove=e=>{const t=e.touches[0];joy={x:Math.max(-1,Math.min(1,(t.clientX-o[0])/50)),z:Math.max(-1,Math.min(1,-(t.clientY-o[1])/50))}};J.ontouchend=()=>joy={x:0,z:0};
+setInterval(()=>room&&send({t:'in',x:joy.x,z:joy.z,sp}),50);
+const eng=new BABYLON.Engine($('c'),true),sc=new BABYLON.Scene(eng);eng.setHardwareScalingLevel(1.3);
+const cam=new BABYLON.FreeCamera('c',new BABYLON.Vector3(0,14,-16),sc);cam.setTarget(BABYLON.Vector3.Zero());
+new BABYLON.HemisphericLight('h',new BABYLON.Vector3(0,1,0),sc).intensity=.7;
+const dl=new BABYLON.DirectionalLight('d',new BABYLON.Vector3(-.3,-1,.2),sc);dl.position=new BABYLON.Vector3(0,30,0);
+const sg=new BABYLON.ShadowGenerator(1024,dl);sg.useBlurExponentialShadowMap=true;
+const M=(c)=>{const m=new BABYLON.StandardMaterial('',sc);m.diffuseColor=BABYLON.Color3.FromHexString(c);return m};
+const fl=BABYLON.MeshBuilder.CreateGround('f',{width:30,height:16},sc),dt=new BABYLON.DynamicTexture('t',{width:1024,height:546},sc),x=dt.getContext();
+x.fillStyle='#c68a4a';x.fillRect(0,0,1024,546);for(let i=0;i<1024;i+=24){x.fillStyle=i%48?'#c18546':'#cb9150';x.fillRect(i,0,24,546)}
+x.strokeStyle='#fff';x.lineWidth=4;x.strokeRect(20,20,984,506);x.beginPath();x.moveTo(512,20);x.lineTo(512,526);x.stroke();x.beginPath();x.arc(512,273,60,0,7);x.stroke();
+[[20,1],[1004,-1]].forEach(([a,s])=>{x.strokeRect(s>0?a:a-190,193,190,160);x.beginPath();x.arc(a+s*190,273,60,-1.57*s-1.57,1.57*s-1.57+3.14*0,false);x.stroke();x.beginPath();x.arc(a+s*52,273,230,s>0?-1.2:1.94,s>0?1.2:4.34);x.stroke()});
+dt.update();const fm=new BABYLON.StandardMaterial('',sc);fm.diffuseTexture=dt;fm.specularPower=64;fl.material=fm;fl.receiveShadows=true;
+[-13,13].forEach(h=>{const s=Math.sign(h),bb=BABYLON.MeshBuilder.CreateBox('',{width:.1,height:1.05,depth:1.8},sc);bb.position.set(h+s*.5,3.5,0);bb.material=M('#ddd');bb.material.alpha=.8;
+ const r=BABYLON.MeshBuilder.CreateTorus('',{diameter:.46*1.5,thickness:.04},sc);r.position.set(h,3.05,0);r.material=M('#ff4400');
+ const n=BABYLON.MeshBuilder.CreateCylinder('',{diameterTop:.7,diameterBottom:.4,height:.5,tessellation:10},sc);n.position.set(h,2.8,0);n.material=M('#fff');n.material.wireframe=true;
+ const pole=BABYLON.MeshBuilder.CreateCylinder('',{diameter:.2,height:3.5},sc);pole.position.set(h+s*1.2,1.75,0);pole.material=M('#333')});
+ball=BABYLON.MeshBuilder.CreateSphere('b',{diameter:.5,segments:12},sc);ball.material=M('#e8650c');ball.t=[0,1,0];sg.addShadowCaster(ball);
+function mk(p){const g=new BABYLON.TransformNode('',sc),B=(o,y,c,K='CreateCylinder')=>{const m=BABYLON.MeshBuilder[K]('',o,sc);m.parent=g;m.position.y=y;m.material=M(c);sg.addShadowCaster(m);return m};
+ B({diameter:.35,height:.9},.45,'#222');const body=B({diameterTop:.6,diameterBottom:.45,height:.8},1.3,p.color||'#e63946');B({diameter:.3},1.9,'#c68a5a','CreateSphere');
+ pl[p.id]={g,body,t:null}}
+sc.registerBeforeRender(()=>{const d=eng.getDeltaTime()/1000,k=Math.min(1,d*12);
+ for(const id in pl){const p=pl[id];if(!p.t)continue;p.g.position.x+=(p.t[1]-p.g.position.x)*k;p.g.position.z+=(p.t[2]-p.g.position.z)*k;
+  p.g.position.y+=((p.t[4]?1.1:0)-p.g.position.y)*k;p.g.rotation.y=-p.t[3]+1.57}
+ ball.position.x+=(ball.t[0]-ball.position.x)*k*1.5;ball.position.y+=(ball.t[1]-ball.position.y)*k*1.5;ball.position.z+=(ball.t[2]-ball.position.z)*k*1.5;
+ const m=pl[me];if(m){cam.position.x+=(m.g.position.x*.6-cam.position.x)*.05;const tx=cam.position.x;cam.setTarget(new BABYLON.Vector3(tx,0,0))}});
+eng.runRenderLoop(()=>sc.render());addEventListener('resize',()=>eng.resize());
+</script>
